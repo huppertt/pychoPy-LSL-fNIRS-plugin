@@ -116,6 +116,7 @@ Special cases:
 - **Timeline (top):** one lane per event class, with nested classes (e.g. trials) below their parents.
   - An event's bar appears at its `start` marker and grows until the `end` marker arrives. Open events are translucent with a dashed outline.
   - `mod` markers show as ▼. If an event's start was sent before the viewer connected, its bar is hatched.
+  - Plain or unparsed markers appear as vertical lines in a **Raw markers** lane. Hover over a line to see its payload.
   - The red line is "now". Hover over a bar to see its metadata, and click it to select the event in the table.
 - **Events table:** event (indented by nesting level), onset, and duration, which is filled in when the event ends ("…" while it is open). It also shows task metadata, response metadata, the parent UUID and the event UUID.
 - **Raw markers tab:** every received payload, including ones that are not `lsl-json-events` markers.
@@ -132,6 +133,25 @@ Times are in seconds from when the viewer connected (or was last cleared). The L
 (`proc_clocksync`). The viewer can run alongside LabRecorder, and it re-attaches automatically when the
 experiment is restarted, because the stream keeps the same source ID.
 
+### iPhone BLE bridge (macOS)
+
+Install the viewer and iPhone bridge dependencies with `pip install -e ".[viewer,iphone]"`, then run:
+
+```bash
+lsl-events-viewer --iphone-bridge
+```
+
+The viewer starts a BLE bridge, connects to the `iPhoneMarkers` LSL stream, and stops the bridge when
+the window closes. Keep the iPhone app open, Bluetooth enabled, and only one bridge running. Grant
+Bluetooth and Local Network access to the application running Python if macOS asks. Bridge status
+appears in the viewer's status bar and in the terminal. Plain string markers appear in the timeline and
+**Raw markers** tab; structured start/end markers also appear in the event table and timeline.
+
+The bridge timestamps the first BLE notification on the Mac, not the button press on the iPhone.
+Bluetooth and OS delays are unknown and variable; measure timing independently before research use.
+BLE and LSL are not authenticated or encrypted by this prototype. Use a trusted environment and do not
+send sensitive data. The bridge and a recorder must be connected before sending; messages can be lost.
+
 ## Example and tests
 
 ```bash
@@ -140,6 +160,7 @@ $PY examples/build_flanker_example.py     # regenerates examples/flanker_lsl_eve
 $PY tests/test_builder.py                 # loads the .psyexp, compiles Python + JS, checks code, round-trips XML
 $PY tests/test_runtime.py                 # runtime logic with a fake outlet (no LSL network needed)
 $PY tests/test_viewer.py                  # viewer model + offscreen GUI smoke test
+$PY -m unittest discover -s tests -p test_iphone_bridge.py  # BLE framing and bridge
 ```
 
 Open `examples/flanker_lsl_events.psyexp` in PsychoPy. It runs 2 × (20 s rest + 20 s Flanker block with

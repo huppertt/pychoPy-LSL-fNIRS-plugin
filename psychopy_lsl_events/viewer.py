@@ -14,8 +14,12 @@ from __future__ import annotations
 
 import argparse
 import csv
+import html
+import importlib.util
 import json
+import os
 import random
+import signal
 import sys
 import threading
 from typing import Optional
@@ -175,7 +179,7 @@ class InletThread(QtCore.QThread):
         except Exception:  # noqa: BLE001
             proto, ver = "", ""
         note = (f"protocol {proto} v{ver}" if proto == PROTOCOL_NAME
-                else f"warning: stream does not declare protocol '{PROTOCOL_NAME}'")
+                else "standard or mixed marker stream")
         self.status.emit(f"Connected to '{name}' on {self.info.hostname()} ({note})")
         while not self._stop:
             try:
@@ -214,6 +218,7 @@ class TimelineWidget(QtWidgets.QWidget):
         self.selected: Optional[str] = None
         self._colors: dict[str, QtGui.QColor] = {}
         self._hits: list[tuple] = []  # (QRectF, uuid)
+        self._raw_hits: list[tuple] = []  # (QRectF, (timestamp, payload, error))
         self.setMouseTracking(True)
         self.setMinimumHeight(140)
         self.setSizePolicy(QtWidgets.QSizePolicy.Policy.Expanding,
@@ -247,10 +252,11 @@ class TimelineWidget(QtWidgets.QWidget):
         grid_col.setAlpha(40)
 
         lanes = self.log.lanes()
+        display_lanes = lanes + (["Raw markers"] if self.log.collector.unparsed else [])
         lane_idx = {c: i for i, c in enumerate(lanes)}
         x0, x1 = float(self.LABEL_W), float(self.width() - self.PAD)
         top, bottom = float(self.PAD), float(self.height() - self.AXIS_H)
-        lane_h = min(30.0, (bottom - top) / max(1, len(lanes)))
+        lane_h = min(30.0, (bottom - top) / max(1, len(display_lanes)))
         t_start, t_end = self.time_range()
         span = max(t_end - t_start, 1e-6)
 
@@ -258,7 +264,7 @@ class TimelineWidget(QtWidgets.QWidget):
             return x0 + (t - t_start) / span * (x1 - x0)
 
         # lanes + labels
-        for i, cls in enumerate(lanes):
+        for i, cls in enumerate(display_lanes):
             y = top + i * lane_h
             if i % 2:
                 p.fillRect(QtCore.QRectF(0, y, self.width(), lane_h), grid_col)
@@ -266,7 +272,7 @@ class TimelineWidget(QtWidgets.QWidget):
             label = self.fontMetrics().elidedText(cls, Qt.TextElideMode.ElideRight, self.LABEL_W - 12)
             p.drawText(QtCore.QRectF(6, y, self.LABEL_W - 10, lane_h),
                        int(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft), label)
-        if not lanes:
+        if not display_lanes:
             p.setPen(text_col)
             p.drawText(QtCore.QRectF(x0, top, x1 - x0, bottom - top), int(Qt.AlignmentFlag.AlignCenter),
                        "Waiting for event markers…")
@@ -325,6 +331,17 @@ class TimelineWidget(QtWidgets.QWidget):
             p.setPen(QtGui.QPen(QtGui.QColor(220, 50, 50), 1.5))
             x = X(self.now_rel)
             p.drawLine(QtCore.QPointF(x, top), QtCore.QPointF(x, bottom))
+        self._raw_hits = []
+        if self.log.collector.unparsed:
+            y = top + len(lanes) * lane_h
+            p.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing, False)
+            p.setPen(QtGui.QPen(QtGui.QColor(40, 100, 200), 2))
+            for raw in self.log.collector.unparsed:
+                t = self.log.rel(raw[0])
+                if t is not None and t_start <= t <= t_end:
+                    x = X(t)
+                    p.drawLine(QtCore.QPointF(x, y + 3), QtCore.QPointF(x, y + lane_h - 3))
+                    self._raw_hits.append((QtCore.QRectF(x - 3, y + 3, 6, lane_h - 6), raw))
         p.end()
 
     def _hit(self, pos) -> Optional[str]:
@@ -332,6 +349,13 @@ class TimelineWidget(QtWidgets.QWidget):
         for rect, u in reversed(self._hits):
             if rect.adjusted(-2, 0, 2, 0).contains(pt):
                 return u
+        return None
+
+    def _raw_hit(self, pos):
+        pt = QtCore.QPointF(pos)
+        for rect, raw in reversed(self._raw_hits):
+            if rect.contains(pt):
+                return raw
         return None
 
     @staticmethod
@@ -342,7 +366,13 @@ class TimelineWidget(QtWidgets.QWidget):
         pos = self._pos(event)
         u = self._hit(pos)
         if u is None:
-            QtWidgets.QToolTip.hideText()
+            raw = self._raw_hit(pos)
+            if raw is None:
+                QtWidgets.QToolTip.hideText()
+            else:
+                timestamp, payload, _ = raw
+                text = f"<b>Raw marker</b><br>time: {_fmt(self.log.rel(timestamp))} s<br>{html.escape(str(payload))}"
+                QtWidgets.QToolTip.showText(self.mapToGlobal(pos), text, self)
             return
         r, log = self.log.events[u], self.log
         lines = [f"<b>{r.event_class}</b>  <small>{r.event_uuid[:8]}</small>",
@@ -378,6 +408,7 @@ class ViewerWindow(QtWidgets.QMainWindow):
         self._inlet: Optional[InletThread] = None
         self._resolver: Optional[ResolveThread] = None
         self._connected_name = ""
+        self._bridge: Optional[QtCore.QProcess] = None
 
         # toolbar
         tb = self.addToolBar("Stream")
@@ -444,6 +475,8 @@ class ViewerWindow(QtWidgets.QMainWindow):
         self.countLabel = QtWidgets.QLabel("")
         self.statusBar().addWidget(self.statusLabel, 1)
         self.statusBar().addPermanentWidget(self.countLabel)
+        self.bridgeLabel = QtWidgets.QLabel("")
+        self.statusBar().addPermanentWidget(self.bridgeLabel)
 
         self._frameTimer = QtCore.QTimer(self)
         self._frameTimer.timeout.connect(self._tick)
@@ -461,6 +494,41 @@ class ViewerWindow(QtWidgets.QMainWindow):
         self._resolver = ResolveThread(self)
         self._resolver.found.connect(self._on_streams_found)
         self._resolver.start()
+
+    def start_iphone_bridge(self):
+        self._bridge = QtCore.QProcess(self)
+        self._bridge.setProcessChannelMode(QtCore.QProcess.ProcessChannelMode.MergedChannels)
+        self._bridge.readyReadStandardOutput.connect(self._bridge_output)
+        self._bridge.errorOccurred.connect(
+            lambda error: self.bridgeLabel.setText(f"Bridge error: {self._bridge.errorString()}")
+        )
+        self._bridge.finished.connect(self._bridge_finished)
+        self.bridgeLabel.setText("iPhone bridge starting…")
+        self._bridge.start(sys.executable, ["-u", "-m", "psychopy_lsl_events.iphone_bridge"])
+
+    def _bridge_output(self):
+        text = bytes(self._bridge.readAllStandardOutput()).decode("utf-8", errors="replace")
+        if text.strip():
+            if sys.stderr is not None:
+                sys.stderr.write(text)
+            self.bridgeLabel.setText(text.strip().splitlines()[-1])
+
+    def _bridge_finished(self, exit_code, exit_status):
+        self._bridge_output()
+        self.bridgeLabel.setText(f"iPhone bridge stopped (exit {exit_code})")
+
+    def _stop_iphone_bridge(self):
+        if self._bridge is None or self._bridge.state() == QtCore.QProcess.ProcessState.NotRunning:
+            return
+        try:
+            os.kill(self._bridge.processId(), signal.SIGINT)
+        except ProcessLookupError:
+            return
+        if not self._bridge.waitForFinished(3000):
+            self._bridge.terminate()
+            if not self._bridge.waitForFinished(1000):
+                self._bridge.kill()
+                self._bridge.waitForFinished(1000)
 
     def _on_streams_found(self, infos):
         self.refreshBtn.setEnabled(True)
@@ -537,7 +605,7 @@ class ViewerWindow(QtWidgets.QMainWindow):
             marker, is_new = self.log.add(payload, ts)
             rel = self.log.rel(ts)
             lines.append(f"{rel:10.3f}  {payload}" if marker is not None
-                         else f"{rel:10.3f}  [not an lsl-json-events marker] {payload}")
+                         else f"{rel:10.3f}  [plain/unparsed marker] {payload}")
             if marker is None:
                 continue
             if is_new:
@@ -629,6 +697,7 @@ class ViewerWindow(QtWidgets.QMainWindow):
         self._frameTimer.stop()
         self.auto_connect = False
         self.disconnect_stream()
+        self._stop_iphone_bridge()
         if self._resolver is not None:
             self._resolver.wait(3000)
         super().closeEvent(event)
@@ -695,18 +764,29 @@ def main(argv=None):
                     help="timeline window in seconds; 0 shows the whole session (default 60)")
     ap.add_argument("--no-auto-connect", action="store_true",
                     help="do not connect automatically; pick a stream and press Connect")
-    ap.add_argument("--demo", action="store_true",
-                    help=f"also publish a simulated Flanker stream ('{DEMO_STREAM}') and view it")
+    sources = ap.add_mutually_exclusive_group()
+    sources.add_argument("--demo", action="store_true",
+                         help=f"also publish a simulated Flanker stream ('{DEMO_STREAM}') and view it")
+    sources.add_argument("--iphone-bridge", action="store_true",
+                         help="start the macOS iPhone BLE-to-LSL bridge and view iPhoneMarkers")
     args = ap.parse_args(argv)
 
     stop = threading.Event()
     if args.demo:
         threading.Thread(target=run_demo_sender, args=(stop,), daemon=True).start()
+    if args.iphone_bridge:
+        if sys.platform != "darwin":
+            ap.error("--iphone-bridge is supported only on macOS")
+        if importlib.util.find_spec("bleak") is None:
+            ap.error("iPhone bridge needs bleak; install the [iphone] extra")
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication(sys.argv[:1])
-    win = ViewerWindow(args.stream or (DEMO_STREAM if args.demo else DEFAULT_STREAM),
+    win = ViewerWindow(args.stream or ("iPhoneMarkers" if args.iphone_bridge else
+                                      DEMO_STREAM if args.demo else DEFAULT_STREAM),
                        args.window, auto_connect=not args.no_auto_connect)
     win.resize(1200, 760)
     win.show()
+    if args.iphone_bridge:
+        win.start_iphone_bridge()
     rc = app.exec()
     stop.set()
     return rc

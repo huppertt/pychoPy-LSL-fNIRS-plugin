@@ -6,6 +6,7 @@ import csv
 import os
 import sys
 import tempfile
+from unittest.mock import Mock, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
@@ -69,14 +70,71 @@ def test_window_offscreen():
     win.on_markers(markers[4:])
     assert win.table.item(0, 2).text() == "20.000" and "accuracy=0.9" in win.table.item(0, 4).text()
     assert "1 unparsed" in win.countLabel.text()
+    assert "[plain/unparsed marker] Task started" in win.rawText.toPlainText()
     win.timeline.now_rel = 30.0
     win.select_event(t1)
     assert win.timeline.selected == t1
     img = win.grab()
     assert len(win.timeline._hits) == 3
+    assert len(win.timeline._raw_hits) == 1
+    rect, raw = win.timeline._raw_hits[0]
+    assert raw[1] == "Task started"
+    expected_x = (win.timeline.LABEL_W + 6.2 / 30.0 *
+                  (win.timeline.width() - win.timeline.PAD - win.timeline.LABEL_W))
+    assert abs(rect.center().x() - expected_x) < 0.01
+    assert win.timeline._raw_hit(rect.center())[1] == "Task started"
+    timeline_image = win.timeline.grab().toImage()
+    scale = timeline_image.devicePixelRatio()
+    pixel = timeline_image.pixelColor(round(expected_x * scale), round(rect.center().y() * scale))
+    assert pixel.blue() > pixel.red() + 40
     if os.environ.get("VIEWER_SNAPSHOT"):
         img.save(os.environ["VIEWER_SNAPSHOT"])
     win.close()
+
+
+def test_raw_only_timeline_and_clear():
+    from psychopy_lsl_events.viewer import EventLog, TimelineWidget, QtWidgets
+
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    log = EventLog(t0=100.0)
+    log.add("<first>", 102.0)
+    log.add("out of window", 120.0)
+    timeline = TimelineWidget(log)
+    timeline.resize(800, 200)
+    timeline.window_s = 10
+    timeline.now_rel = 5
+    timeline.show()
+    timeline.grab()
+    assert [raw[1] for _, raw in timeline._raw_hits] == ["<first>"]
+    assert not timeline._hits and not log.events
+    event = Mock()
+    event.position.return_value = timeline._raw_hits[0][0].center()
+    with patch.object(QtWidgets.QToolTip, "showText") as tooltip:
+        timeline.mouseMoveEvent(event)
+    assert "&lt;first&gt;" in tooltip.call_args.args[1]
+    log.clear()
+    timeline.grab()
+    assert not timeline._raw_hits
+    timeline.close()
+
+
+def test_window_close_stops_bridge_process():
+    from psychopy_lsl_events.viewer import QtCore, QtWidgets, ViewerWindow
+
+    if sys.platform != "darwin":
+        return
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    win = ViewerWindow("NoSuchStream", auto_connect=False)
+    win._bridge = QtCore.QProcess(win)
+    win._bridge.start(sys.executable, [
+        "-u", "-c",
+        "import signal; signal.signal(signal.SIGINT, lambda *_: exit(0)); "
+        "print('ready', flush=True); signal.pause()",
+    ])
+    assert win._bridge.waitForStarted(5000)
+    assert win._bridge.waitForReadyRead(5000)
+    win.close()
+    assert win._bridge.state() == QtCore.QProcess.ProcessState.NotRunning
 
 
 if __name__ == "__main__":

@@ -13,6 +13,7 @@ keywords = ["psychopy", "lsl", "labstreaminglayer", "eeg", "fnirs", "markers"]
 
 [project.optional-dependencies]
 viewer = ["PyQt6"]  # PySide6 also works
+iphone = ["bleak>=0.21"]
 
 [project.gui-scripts]
 lsl-events-viewer = "psychopy_lsl_events.viewer:main"
