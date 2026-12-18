@@ -1,0 +1,18 @@
+# Python artifacts
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.coverage
+htmlcov/
+build/
+dist/
+
+# Local environments and editor/OS files
+.venv/
+venv/
+.env
+.DS_Store
+
+# PsychoPy-generated participant/session data
+/examples/data/

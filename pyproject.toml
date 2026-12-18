@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "psychopy-lsl-events"
+version = "0.1.0"
+description = "PsychoPy plugin: structured JSON event markers (start/end/modifier, UUIDs, metadata) over Lab Streaming Layer"
+readme = "README.md"
+requires-python = ">=3.9"
+dependencies = ["pylsl>=1.16"]
+keywords = ["psychopy", "lsl", "labstreaminglayer", "eeg", "fnirs", "markers"]
+
+[project.optional-dependencies]
+viewer = ["PyQt6"]  # PySide6 also works
+
+[project.gui-scripts]
+lsl-events-viewer = "psychopy_lsl_events.viewer:main"
+
+[project.entry-points."psychopy.experiment.loops"]
+LSLEventLoop = "psychopy_lsl_events.builder.loop:LSLEventLoop"
+
+[project.entry-points."psychopy.experiment.components"]
+LSLEventMetadataComponent = "psychopy_lsl_events.builder.component:LSLEventMetadataComponent"
+
+[tool.setuptools.packages.find]
+include = ["psychopy_lsl_events*"]
+
+[tool.setuptools.package-data]
+"psychopy_lsl_events.builder" = ["*.svg"]

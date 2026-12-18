@@ -1,0 +1,5 @@
+stimulus,congruency,corrAns
+<<<<<,congruent,left
+>>>>>,congruent,right
+>><>>,incongruent,left
+<<><<,incongruent,right

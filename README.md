@@ -1,0 +1,161 @@
+# psychopy-lsl-events
+
+A PsychoPy plugin that sends **structured JSON event markers** over
+[LabStreamingLayer](https://labstreaminglayer.org). It replaces plain string markers like
+`"Task started"`.
+
+It adds two Builder elements:
+
+| Element | Where | What it does |
+|---|---|---|
+| **LSL event** | Flow panel (*Add Loop* menu → *New LSL event...*) | Wraps one or more routines, like a loop, but never repeats. It sends a `start` marker when the routines begin and an `end` marker when they finish. Each time it runs it gets a fresh UUID, and its parent is the enclosing LSL event, if any. |
+| **LSL event metadata** | Routine component (*Custom* / *Responses*) | Attaches `task` or `response` metadata to the enclosing LSL event, or to a named event. |
+
+Nested LSL events form a hierarchy, e.g. block → trials. A typical Flanker flow:
+
+```
+blocks loop ┐
+            ├ restBlock (LSL event, class Rest) ── rest
+            ├ flankerBlock (LSL event, class FlankerBlock) ┐
+            │     trials loop ┐                            │
+            │                 ├ flankerTrial (LSL event) ── trial   ← metadata component inside
+            │                 └ iti                        │
+            │                                              ┘
+            └ blockSummary   ← metadata component → 'mod' marker on flankerBlock
+```
+
+## Install
+
+Clone the repository:
+
+```bash
+git clone https://github.com/huppertt/pychoPy-LSL-fNIRS-plugin.git psychopy-lsl-events
+```
+
+You can install into the Python environment used by **PsychoPy Studio**:
+
+```bash
+VENV=~/Library/Application\ Support/psychopy4/.python/2026.2.3      # adjust version
+~/Library/Application\ Support/psychopy4/.uv/uv pip install -e /path/to/psychopy-lsl-events --python "$VENV/bin/python"
+```
+
+For a classic PsychoPy or a standalone environment, use `pip install -e /path/to/psychopy-lsl-events`.
+
+Restart PsychoPy afterwards. The plugin registers itself through the `psychopy.experiment.loops`
+and `psychopy.experiment.components` entry points, and it depends on `pylsl`.
+
+## Using it in Builder
+
+### LSL event (flow element)
+
+Insert it like a loop: open *Add Loop* in the flow, choose **New LSL event...**, then click the start and end
+points in the flow. It sits transparently inside real loops: routines, components and data
+saving still see the enclosing `TrialHandler` as the current loop.
+
+| Parameter | Meaning |
+|---|---|
+| Name | Name in the experiment. In code this variable holds the active event (`.uuid`, `.task`, ...). |
+| Event class | `class` field of the marker, e.g. `FlankerTrial`. If blank, the name is used. |
+| Task metadata | Key/value pairs sent with the `start` marker. **Values are Python expressions.** Use `'left'` (with quotes) for a string. Use `corrAns` or `blocks.thisN` for variables. |
+| Include loop conditions | Also send every column of the enclosing loop's current conditions row. |
+| Sync start to screen flip | Send `start` on the first screen flip of the first routine (default on), so the marker matches stimulus onset. |
+| Save UUID in data file | Adds a `<name>.uuid` column to the PsychoPy CSV, so behavioural data can be joined with the LSL markers. |
+| Stream name (*LSL* tab) | Name of the marker stream (default `PsychoPyEvents`). All events share one stream, and the first event's setting wins. |
+| Wait for recorder (s) (*LSL* tab) | At experiment start, wait up to this many seconds for a consumer such as LabRecorder to connect. |
+
+### LSL event metadata (component)
+
+Put it on a routine that is inside an LSL event.
+
+| Parameter | Meaning |
+|---|---|
+| Metadata type | `task` (condition, expected answer, ...) or `response` (rt, response, correct, ...). |
+| Metadata | Key/value pairs whose values are Python expressions, e.g. `rt: key_resp.rt`, `correct: key_resp.corr`. |
+| Send at | Evaluate the expressions at routine start or at routine end (default end). |
+| Target event | Blank means the innermost open LSL event. Otherwise give the name of an LSL event; this also works after that event has ended, e.g. a block summary. |
+| Delivery | *With start/end marker if possible* (**merge**): task data joins the event's `start` marker if it has not been sent yet, and response data joins the `end` marker; otherwise a `mod` marker is sent. *Immediately, as a modifier*: always sends a `mod` marker now. |
+
+To get a post-hoc block summary, add a routine after the block. Add a Code component that computes
+the statistics, then a metadata component with **Target event** = `flankerBlock` and type `response`.
+Because the block has already ended, the component sends a `mod` marker with the block's UUID.
+
+### From code components
+
+The generated script imports `from psychopy_lsl_events import runtime as lslEvents`, so Code components can call:
+
+```python
+lslEvents.add_response({'confidence': slider.rating})                    # innermost event
+lslEvents.add_task({'difficulty': 3}, target='flankerTrial')
+lslEvents.modify('flankerBlock', response={'mean_rt': meanRT})           # always a 'mod'
+ev = lslEvents.get('flankerTrial'); ev.uuid
+```
+
+## Message format (`lsl-json-events`, version 1)
+
+Each event is a sample on an irregular-rate, single-channel `string` stream with type `Markers`. The
+stream `desc` contains `protocol`, `protocol_version` and `encoding`. Each sample is compact JSON:
+
+| key | required | description |
+|---|---|---|
+| `v` | yes | protocol version (`1`) |
+| `class` | yes | event class, e.g. `FlankerTrial` |
+| `uuid` | yes | 32-hex-digit ID of this event instance; matches start/end/mod |
+| `flag` | yes | `start`, `end`, or `mod` (metadata update, with no timing meaning) |
+| `parent` | no | UUID of the enclosing event |
+| `task` | start/mod | task metadata |
+| `resp` | end/mod | response metadata |
+
+The LSL timestamp is the event time. Payloads larger than 256 bytes are sent as `Z:` + base64(zlib(json))
+when that makes them smaller. Use `psychopy_lsl_events.decode_marker()` or `EventCollector` on the
+receiving side. Values are made JSON-safe: NaN and inf become `null`, numpy types become native types, and unknown objects become `str`.
+
+Special cases:
+- `{"auto_closed": true}` in `resp`: the event was still open when it started again.
+- `{"aborted": true}` in `resp`: the event was still open when the experiment quit.
+
+## Live event viewer
+
+`psychopy_lsl_events.viewer` is a small Qt app. It records an `lsl-json-events` stream and shows it in real time:
+
+- **Timeline (top):** one lane per event class, with nested classes (e.g. trials) below their parents.
+  - An event's bar appears at its `start` marker and grows until the `end` marker arrives. Open events are translucent with a dashed outline.
+  - `mod` markers show as ▼. If an event's start was sent before the viewer connected, its bar is hatched.
+  - The red line is "now". Hover over a bar to see its metadata, and click it to select the event in the table.
+- **Events table:** event (indented by nesting level), onset, and duration, which is filled in when the event ends ("…" while it is open). It also shows task metadata, response metadata, the parent UUID and the event UUID.
+- **Raw markers tab:** every received payload, including ones that are not `lsl-json-events` markers.
+- **Save CSV…:** exports one row per event (relative and LSL onset/offset, duration, depth, and the task/response as JSON).
+
+```bash
+"$VENV/bin/lsl-events-viewer"              # auto-connects to 'PsychoPyEvents' when it appears
+"$VENV/bin/lsl-events-viewer" --demo       # simulated Flanker stream, no PsychoPy needed
+"$VENV/bin/python" -m psychopy_lsl_events.viewer --stream MyMarkers --window 0   # whole session
+```
+
+It needs PyQt6 (bundled with PsychoPy) or PySide6. In other environments use `pip install -e ".[viewer]"`.
+Times are in seconds from when the viewer connected (or was last cleared). The LSL clock offset to the sender is corrected
+(`proc_clocksync`). The viewer can run alongside LabRecorder, and it re-attaches automatically when the
+experiment is restarted, because the stream keeps the same source ID.
+
+## Example and tests
+
+```bash
+PY="$VENV/bin/python"
+$PY examples/build_flanker_example.py     # regenerates examples/flanker_lsl_events.psyexp + conditions CSV
+$PY tests/test_builder.py                 # loads the .psyexp, compiles Python + JS, checks code, round-trips XML
+$PY tests/test_runtime.py                 # runtime logic with a fake outlet (no LSL network needed)
+$PY tests/test_viewer.py                  # viewer model + offscreen GUI smoke test
+```
+
+Open `examples/flanker_lsl_events.psyexp` in PsychoPy. It runs 2 × (20 s rest + 20 s Flanker block with
+20 trials), and then a block-summary modifier.
+
+## Limitations
+
+- In the flow, LSL events look like ordinary loops. Builder offers no plugin hook for custom flow drawing.
+- **Online/PsychoJS:** LSL events compile as transparent pass-throughs, and the metadata component is
+  Python-only. No markers are sent in the browser.
+- LSL inlets only receive samples pushed after they connect. Start LabRecorder first, or set
+  *Wait for recorder*.
+- A keyboard that got no response gives `rt` = `[]`. Map it in the expression if you prefer, e.g.
+  `key_resp.rt if key_resp.keys else None`.
+- PsychoPy Studio 2026.2 has a pre-existing undo/redo bug with loops in the flow. It affects LSL events too.
