@@ -1,27 +1,23 @@
 # psychopy-lsl-events
 
-A PsychoPy plugin that sends **structured JSON event markers** over
-[LabStreamingLayer](https://labstreaminglayer.org). It replaces plain string markers like
-`"Task started"`.
+This program is designed as a Plugin that goes into the existing PsychoPy tools for presenting cognitive tasks.  This plugin adds specific fuctionality to use Lab Streaming Layer (LSL) to mark blocks of events.  Unlike current LSL functionality which marks event triggers (single time-points to denote the start or stop of events), this code uses a more complex JSON-string messaging to send information about the event and additional metadata (reaction time, accuracy, etc).  The code gives each event a unique UUID, which allows us to link events together in order to send a "Start block", "End Block", and "Add Block Metadata" type messages linked by this UUID.  In this way, blocks now have both onset and duration information with the ability to retrospectively add metadata to the block (e.g. delay the reaction time calculation until the subject has actually responded).
 
-It adds two Builder elements:
+The plugin is designed to show up as a toolset inside PsychoPy (see install information below).  Event blocks are assigned by wrapping a section of code in a event-loop.  Because this code sits ontop of PsychoPy without modifying it, the code actually reuses the concept of "loops".  Normally these wrap segments of code to create repreated trials.  Event-loops use the same structure in the code, but are used to mark starts and ends of stimulus marking events.  These can be nested just like "for-loops" in the code and they can be embedded as part of other recursive looks to mark trials.  For example, you can have a structure like this:
 
-| Element | Where | What it does |
-|---|---|---|
-| **LSL event** | Flow panel (*Add Loop* menu → *New LSL event...*) | Wraps one or more routines, like a loop, but never repeats. It sends a `start` marker when the routines begin and an `end` marker when they finish. Each time it runs it gets a fresh UUID, and its parent is the enclosing LSL event, if any. |
-| **LSL event metadata** | Routine component (*Custom* / *Responses*) | Attaches `task` or `response` metadata to the enclosing LSL event, or to a named event. |
+            --------            LSL Mark for block 1        ----------                ---- LSL Block 2--
+           |                                                          |            | 
+           |  --LSL Mark Event 1--          --LSL Mark Event 2--      |            | 
+           | |                    |         |                   |     |            | 
+    REST - |-|    Event 1         | - ISI - |   Event 2         | ... |. - REST -- | ...
 
-Nested LSL events form a hierarchy, e.g. block → trials. A typical Flanker flow:
+  Where the marks will be a box car around each block and a second type of mark will be around each event.  Metadata (e.g. name, custom strings, congruent/incongruent, reationtime, correct/incorrect RES, etcP) can be added to each event.  Block summary information (e.g. accuracy over the block, average reaction time, etc) can also be linked to the block
 
-```
-blocks loop ┐
-            ├ restBlock (LSL event, class Rest) ── rest
-            ├ flankerBlock (LSL event, class FlankerBlock) ┐
-            │     trials loop ┐                            │
-            │                 ├ flankerTrial (LSL event) ── trial   ← metadata component inside
-            │                 └ iti                        │
-            │                                              ┘
-            └ blockSummary   ← metadata component → 'mod' marker on flankerBlock
+  This plugin will send this information over LSL as a formated JSON messaged.  However, this messaging system may not be directly interpreted by your instrument (e.g. the NIRx Aurora software won't know what to do with this).  This tool is part of a suite of methods (including wrappers for Aurora) that I am working on to streamline stimulus event marking for fNIRS research.
+
+  Disclaimer- This is being developed with fNIRS in mind.  Because fNIRS is a hemodynamic, timing errors of a few hundred milliseconds are generally fine.  This code has not been thoroghly tested for its latency to the level that would be needed for (e.g) ERP analysis for EEG. 
+
+
+
 ```
 
 ## Install
