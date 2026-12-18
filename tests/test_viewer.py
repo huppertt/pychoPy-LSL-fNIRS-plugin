@@ -137,6 +137,35 @@ def test_window_close_stops_bridge_process():
     assert win._bridge.state() == QtCore.QProcess.ProcessState.NotRunning
 
 
+def test_window_close_stops_windows_bridge_process():
+    from psychopy_lsl_events.viewer import QtCore, QtWidgets, ViewerWindow
+
+    if sys.platform != "win32":
+        return
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    win = ViewerWindow("NoSuchStream", auto_connect=False)
+    win.start_iphone_bridge()
+    assert win._bridge.waitForStarted(5000)
+    assert win._bridge.waitForReadyRead(10000)
+    win.close()
+    assert win._bridge.state() == QtCore.QProcess.ProcessState.NotRunning
+    assert win._bridge.exitCode() == 0
+
+
+def test_iphone_bridge_mode_starts_on_supported_platforms():
+    from psychopy_lsl_events import viewer
+
+    for platform in ("win32", "darwin"):
+        with (patch.object(viewer.sys, "platform", platform),
+              patch.object(viewer.QtWidgets, "QApplication") as application,
+              patch.object(viewer, "ViewerWindow") as window):
+            application.instance.return_value = None
+            application.return_value.exec.return_value = 0
+            assert viewer.main(["--iphone-bridge"]) == 0
+            window.assert_called_once_with("iPhoneMarkers", 60.0, auto_connect=True)
+            window.return_value.start_iphone_bridge.assert_called_once()
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):

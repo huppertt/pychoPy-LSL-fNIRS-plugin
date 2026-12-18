@@ -133,7 +133,7 @@ Times are in seconds from when the viewer connected (or was last cleared). The L
 (`proc_clocksync`). The viewer can run alongside LabRecorder, and it re-attaches automatically when the
 experiment is restarted, because the stream keeps the same source ID.
 
-### iPhone BLE bridge (macOS)
+### iPhone BLE bridge (macOS and Windows)
 
 Install the viewer and iPhone bridge dependencies with `pip install -e ".[viewer,iphone]"`, then run:
 
@@ -141,13 +141,22 @@ Install the viewer and iPhone bridge dependencies with `pip install -e ".[viewer
 lsl-events-viewer --iphone-bridge
 ```
 
+On Windows, using PsychoPy Studio's managed environment, run in PowerShell:
+
+```powershell
+& "$env:APPDATA\psychopy4\.python\2026.2.5\Scripts\python.exe" -m psychopy_lsl_events.viewer --iphone-bridge
+```
+
+Replace `2026.2.5` with your installed Studio version. Install the iPhone extra in that environment
+if needed, using `uv pip install --python <Studio-python.exe> -e ".[iphone]"` from this repository.
 The viewer starts a BLE bridge, connects to the `iPhoneMarkers` LSL stream, and stops the bridge when
 the window closes. Keep the iPhone app open, Bluetooth enabled, and only one bridge running. Grant
-Bluetooth and Local Network access to the application running Python if macOS asks. Bridge status
+Bluetooth and Local Network access to the application running Python if macOS asks. On Windows,
+enable Bluetooth and allow the app through the firewall if prompted for LSL networking. Bridge status
 appears in the viewer's status bar and in the terminal. Plain string markers appear in the timeline and
 **Raw markers** tab; structured start/end markers also appear in the event table and timeline.
 
-The bridge timestamps the first BLE notification on the Mac, not the button press on the iPhone.
+The bridge timestamps the first BLE notification on the receiving computer, not the button press on the iPhone.
 Bluetooth and OS delays are unknown and variable; measure timing independently before research use.
 BLE and LSL are not authenticated or encrypted by this prototype. Use a trusted environment and do not
 send sensitive data. The bridge and a recorder must be connected before sending; messages can be lost.

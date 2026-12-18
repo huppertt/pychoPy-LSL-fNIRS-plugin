@@ -504,7 +504,10 @@ class ViewerWindow(QtWidgets.QMainWindow):
         )
         self._bridge.finished.connect(self._bridge_finished)
         self.bridgeLabel.setText("iPhone bridge starting…")
-        self._bridge.start(sys.executable, ["-u", "-m", "psychopy_lsl_events.iphone_bridge"])
+        args = ["-u", "-m", "psychopy_lsl_events.iphone_bridge"]
+        if sys.platform == "win32":
+            args.append("--parent-stdin")
+        self._bridge.start(sys.executable, args)
 
     def _bridge_output(self):
         text = bytes(self._bridge.readAllStandardOutput()).decode("utf-8", errors="replace")
@@ -520,10 +523,13 @@ class ViewerWindow(QtWidgets.QMainWindow):
     def _stop_iphone_bridge(self):
         if self._bridge is None or self._bridge.state() == QtCore.QProcess.ProcessState.NotRunning:
             return
-        try:
-            os.kill(self._bridge.processId(), signal.SIGINT)
-        except ProcessLookupError:
-            return
+        if sys.platform == "win32":
+            self._bridge.closeWriteChannel()
+        else:
+            try:
+                os.kill(self._bridge.processId(), signal.SIGINT)
+            except ProcessLookupError:
+                return
         if not self._bridge.waitForFinished(3000):
             self._bridge.terminate()
             if not self._bridge.waitForFinished(1000):
@@ -768,15 +774,15 @@ def main(argv=None):
     sources.add_argument("--demo", action="store_true",
                          help=f"also publish a simulated Flanker stream ('{DEMO_STREAM}') and view it")
     sources.add_argument("--iphone-bridge", action="store_true",
-                         help="start the macOS iPhone BLE-to-LSL bridge and view iPhoneMarkers")
+                         help="start the iPhone BLE-to-LSL bridge and view iPhoneMarkers")
     args = ap.parse_args(argv)
 
     stop = threading.Event()
     if args.demo:
         threading.Thread(target=run_demo_sender, args=(stop,), daemon=True).start()
     if args.iphone_bridge:
-        if sys.platform != "darwin":
-            ap.error("--iphone-bridge is supported only on macOS")
+        if sys.platform not in ("darwin", "win32"):
+            ap.error("--iphone-bridge is supported only on macOS and Windows")
         if importlib.util.find_spec("bleak") is None:
             ap.error("iPhone bridge needs bleak; install the [iphone] extra")
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication(sys.argv[:1])

@@ -1,8 +1,11 @@
-"""macOS BLE-to-LSL bridge for the iPhone LSL Emulator."""
+"""BLE-to-LSL bridge for the iPhone LSL Emulator."""
 from __future__ import annotations
 
+import argparse
 import asyncio
 import logging
+import sys
+import threading
 
 from bleak import BleakClient, BleakScanner
 from bleak.exc import BleakError
@@ -68,7 +71,7 @@ def publish_marker(outlet: StreamOutlet, payload: bytes, received_at: float) -> 
         LOG.error("Discarding an empty BLE notification.")
         return
     outlet.push_sample([marker], timestamp=received_at, pushthrough=True)
-    LOG.info("Published marker: %r (Mac LSL timestamp %.6f)", marker, received_at)
+    LOG.info("Published marker: %r (local LSL timestamp %.6f)", marker, received_at)
 
 
 async def run_bridge(outlet: StreamOutlet) -> None:
@@ -113,16 +116,42 @@ async def run_bridge(outlet: StreamOutlet) -> None:
             await asyncio.sleep(5)
 
 
+async def run_bridge_with_parent(outlet: StreamOutlet) -> None:
+    loop = asyncio.get_running_loop()
+    task = asyncio.create_task(run_bridge(outlet))
+
+    def wait_for_parent() -> None:
+        try:
+            if sys.stdin is not None:
+                sys.stdin.read(1)
+        finally:
+            try:
+                loop.call_soon_threadsafe(task.cancel)
+            except RuntimeError:
+                pass
+
+    threading.Thread(target=wait_for_parent, daemon=True).start()
+    try:
+        await task
+    except asyncio.CancelledError:
+        pass
+
+
 def main() -> None:
+    parser = argparse.ArgumentParser(description="Forward iPhone BLE markers to LSL.")
+    parser.add_argument("--parent-stdin", action="store_true", help=argparse.SUPPRESS)
+    args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     info = StreamInfo(STREAM_NAME, "Markers", 1, 0, cf_string, "iphone-ble-marker-bridge")
-    info.desc().append_child_value("timestamp_source", "Mac first BLE notification callback")
+    timestamp_host = "Mac" if sys.platform == "darwin" else "Windows" if sys.platform == "win32" else "local"
+    info.desc().append_child_value("timestamp_source", f"{timestamp_host} first BLE notification callback")
     outlet = StreamOutlet(info, chunk_size=0)
-    LOG.info("LSL outlet %s started. Timestamps are assigned on the Mac.", STREAM_NAME)
+    LOG.info("LSL outlet %s started. Timestamps are assigned on this computer.", STREAM_NAME)
     try:
-        asyncio.run(run_bridge(outlet))
+        asyncio.run(run_bridge_with_parent(outlet) if args.parent_stdin else run_bridge(outlet))
     except KeyboardInterrupt:
-        LOG.info("Bridge stopped.")
+        pass
+    LOG.info("Bridge stopped.")
 
 
 if __name__ == "__main__":

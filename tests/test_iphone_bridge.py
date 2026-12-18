@@ -1,9 +1,17 @@
 """Tests for iPhone BLE framing and marker forwarding."""
 import asyncio
+import json
+import threading
 import unittest
+import uuid
 from unittest.mock import AsyncMock, Mock, patch
 
-from psychopy_lsl_events.iphone_bridge import MarkerAssembler, publish_marker, run_bridge
+import pylsl
+
+from psychopy_lsl_events.iphone_bridge import (
+    MarkerAssembler, publish_marker, run_bridge, run_bridge_with_parent,
+)
+from psychopy_lsl_events.protocol import EventCollector
 
 
 class MarkerAssemblerTests(unittest.TestCase):
@@ -59,6 +67,90 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
                 await run_bridge(outlet)
         outlet.push_sample.assert_called_once_with(["hello world"], timestamp=42.5, pushthrough=True)
         self.assertEqual(scanner.await_count, 2)
+
+    async def test_parent_shutdown_disconnects_client(self):
+        client = Mock()
+        subscribed = asyncio.Event()
+        close_parent = threading.Event()
+
+        async def subscribe(_uuid, _callback):
+            subscribed.set()
+
+        client.start_notify = subscribe
+        client.__aenter__ = AsyncMock(return_value=client)
+        client.__aexit__ = AsyncMock(return_value=None)
+        parent_input = Mock()
+        parent_input.read.side_effect = lambda _size: close_parent.wait(5)
+        with (
+            patch("psychopy_lsl_events.iphone_bridge.sys.stdin", parent_input),
+            patch("psychopy_lsl_events.iphone_bridge.BleakScanner.discover", AsyncMock(return_value=[object()])),
+            patch("psychopy_lsl_events.iphone_bridge.BleakClient", return_value=client),
+        ):
+            task = asyncio.create_task(run_bridge_with_parent(Mock()))
+            try:
+                await asyncio.wait_for(subscribed.wait(), 5)
+                close_parent.set()
+                await asyncio.wait_for(task, 5)
+            finally:
+                close_parent.set()
+                if not task.done():
+                    task.cancel()
+        client.__aexit__.assert_awaited_once()
+
+    async def test_ble_frames_reach_real_lsl_inlet(self):
+        stream_name = "iPhoneBridgeTest_" + uuid.uuid4().hex
+        info = pylsl.StreamInfo(stream_name, "Markers", 1, 0, pylsl.cf_string, stream_name)
+        outlet = pylsl.StreamOutlet(info)
+        streams = await asyncio.to_thread(pylsl.resolve_byprop, "name", stream_name, 1, 5)
+        self.assertEqual(len(streams), 1)
+        inlet = pylsl.StreamInlet(streams[0])
+        await asyncio.to_thread(inlet.open_stream, 5)
+        self.assertTrue(await asyncio.to_thread(outlet.wait_for_consumers, 5))
+
+        event_uuid = uuid.uuid4().hex
+        messages = [
+            {"v": 1, "class": "Block", "uuid": event_uuid, "flag": "start", "task": {"name": "test"}},
+            {"v": 1, "class": "Block", "uuid": event_uuid, "flag": "end"},
+            {"v": 1, "class": "Block", "uuid": event_uuid, "flag": "mod", "resp": {"review_tag": "followup"}},
+        ]
+        client = Mock()
+        disconnect = None
+
+        async def subscribe(_uuid, callback):
+            for sequence, message in enumerate(messages):
+                payload = json.dumps(message).encode("utf-8")
+                midpoint = len(payload) // 2
+                callback(None, bytearray([0xA7, sequence, 0, 2]) + payload[:midpoint])
+                callback(None, bytearray([0xA7, sequence, 1, 2]) + payload[midpoint:])
+            disconnect(client)
+
+        client.start_notify = subscribe
+        client.__aenter__ = AsyncMock(return_value=client)
+        client.__aexit__ = AsyncMock(return_value=None)
+
+        def make_client(_device, disconnected_callback):
+            nonlocal disconnect
+            disconnect = disconnected_callback
+            return client
+
+        with (
+            patch("psychopy_lsl_events.iphone_bridge.BleakScanner.discover", AsyncMock(side_effect=[[object()], asyncio.CancelledError()])),
+            patch("psychopy_lsl_events.iphone_bridge.BleakClient", make_client),
+        ):
+            with self.assertRaises(asyncio.CancelledError):
+                await run_bridge(outlet)
+        collector = EventCollector()
+        for expected in messages:
+            sample, timestamp = await asyncio.to_thread(inlet.pull_sample, 5)
+            self.assertIsNotNone(sample)
+            self.assertEqual(json.loads(sample[0]), expected)
+            collector.add(sample[0], timestamp)
+        record = collector.events[event_uuid]
+        self.assertIsNotNone(record.onset)
+        self.assertIsNotNone(record.offset)
+        self.assertEqual(record.task, {"name": "test"})
+        self.assertEqual(record.response, {"review_tag": "followup"})
+        inlet.close_stream()
 
 
 if __name__ == "__main__":
